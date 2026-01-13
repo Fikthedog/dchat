@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>d.chat Full Version</title>
+<style>
+/* ---------- General ---------- */
+body { font-family: Arial; background:#121212; color:white; margin:0; display:flex; height:100vh; overflow:hidden; }
+/* ---------- Sidebar ---------- */
+#sidebar { width:140px; background:#121212; display:flex; flex-direction:column; padding:10px 6px; gap:10px; }
+#sidebar div.sectionTitle { font-weight:bold; font-size:16px; text-align:center; margin-bottom:10px; }
+.sideBtn { height:48px; border-radius:12px; background:#3f4147; display:flex; align-items:center; padding-left:10px; font-size:16px; cursor:pointer; transition:0.15s; gap:6px; }
+.sideBtn:hover { background:#5865f2; }
+.sideBtn.active { background:#5865f2; }
+/* ---------- Main Panel ---------- */
+#main { flex:1; display:flex; flex-direction:column; }
+#topBar { height:40px; background:#1b1b1b; color:white; display:flex; align-items:center; justify-content:space-between; padding:0 12px; font-size:16px; font-weight:bold; border-bottom:1px solid #333; }
+#status,#peerId,#typing { text-align:center; font-size:12px; margin:4px; color:#aaa; }
+#typing { color:#f39c12; height:16px; }
+#chatContainer { flex:1; display:flex; flex-direction:column; overflow:hidden; }
+#chat { flex:1; overflow-y:auto; padding:10px; display:flex; flex-direction:column; }
+#inputContainer { display:flex; padding:10px; border-top:1px solid #333; }
+#messageInput { flex:1; padding:10px; border-radius:6px; border:none; }
+#sendBtn,#downloadBtn { margin-left:8px; padding:10px 14px; border:none; border-radius:6px; cursor:pointer; color:white; }
+#sendBtn { background:#1e88e5; }
+#downloadBtn { background:#27ae60; }
+.message { margin:6px 0; padding:10px 12px; border-radius:12px; max-width:70%; position:relative; word-wrap:break-word; }
+.user { background:#1e88e5; align-self:flex-end; }
+.friend { background:#333; align-self:flex-start; }
+.showBtn { background:#f39c12; border:none; padding:4px 8px; border-radius:6px; cursor:pointer; color:white; font-size:11px; margin-top:4px; }
+.meta { display:flex; gap:10px; font-size:11px; opacity:.85; margin-top:5px; }
+.reactions span { cursor:pointer; margin-right:6px; }
+.replySide { position:absolute; top:50%; transform:translateY(-50%); background:#f39c12; border:none; border-radius:6px; padding:4px 6px; cursor:pointer; font-size:11px; color:white; }
+.user .replySide { left:-50px; }
+.friend .replySide { right:-50px; }
+#partyContainer { display:none; flex-direction:column; padding:10px; border-top:1px solid #333; }
+/* ---------- d.party ---------- */
+#guessGame { display:none; flex-direction:column; margin-top:10px; }
+#guessGame button { padding:6px 12px; border-radius:6px; border:none; background:#27ae60; color:white; cursor:pointer; margin-top:4px; }
+#guessStatus { margin-bottom:6px; }
+</style>
+</head>
+<body>
+
+<!-- Sidebar -->
+<div id="sidebar">
+  <div class="sectionTitle">d.chat</div>
+  <div class="sideBtn" id="btnDMs">💬 <span>DMs</span></div>
+  <div class="sideBtn" id="btnGroups">👥 <span>Groups</span></div>
+  <div class="sideBtn" id="btnParty">🎉 <span>d.party</span></div>
+</div>
+
+<!-- Main -->
+<div id="main">
+  <div id="topBar">
+    <span id="appTitle">d.chat</span>
+    <button id="newChatBtn">+</button>
+  </div>
+
+  <div id="status">Initializing…</div>
+  <div id="peerId"></div>
+  <div id="typing"></div>
+
+  <div id="chatContainer">
+    <div id="chat"></div>
+    <div id="partyContainer"></div>
+    <div id="inputContainer">
+      <textarea id="messageInput" placeholder="Type message…" disabled></textarea>
+      <button id="sendBtn" disabled>Send</button>
+      <button id="downloadBtn">Download</button>
+    </div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/peerjs@1.4.7/dist/peerjs.min.js"></script>
+<script>
+// ---------- Setup ----------
+let myId="", friendId="";
+while(!myId) myId=prompt("Enter YOUR ID (unique):");
+while(!friendId) friendId=prompt("Enter FRIEND ID:");
+
+const chat=document.getElementById("chat");
+const input=document.getElementById("messageInput");
+const sendBtn=document.getElementById("sendBtn");
+const typingDiv=document.getElementById("typing");
+const status=document.getElementById("status");
+const peerIdDiv=document.getElementById("peerId");
+const newChatBtn=document.getElementById("newChatBtn");
+
+const btnDMs=document.getElementById("btnDMs");
+const btnGroups=document.getElementById("btnGroups");
+const btnParty=document.getElementById("btnParty");
+const partyContainer=document.getElementById("partyContainer");
+
+let currentSection="DMs", currentGroup=null, groupMembers=[];
+let conn, messages=[], replyTo=null, typingTimeout;
+
+// ---------- Sidebar Switching ----------
+function showSection(section){
+  currentSection=section;
+  chat.parentElement.style.display="none"; partyContainer.style.display="none";
+  btnDMs.classList.remove("active"); btnGroups.classList.remove("active"); btnParty.classList.remove("active");
+  if(section==="DMs"){ chat.parentElement.style.display="flex"; btnDMs.classList.add("active"); }
+  if(section==="Groups"){ btnGroups.classList.add("active"); if(!currentGroup) alert("Create a group first!"); }
+  if(section==="d.party"){ btnParty.classList.add("active"); partyContainer.style.display="flex"; }
+}
+showSection("DMs");
+btnDMs.onclick=()=>showSection("DMs");
+btnGroups.onclick=()=>showSection("Groups");
+btnParty.onclick=()=>showSection("d.party");
+
+// ---------- PeerJS ----------
+const peer=new Peer(myId,{host:"0.peerjs.com",port:443,secure:true});
+peer.on("open",()=>{ peerIdDiv.textContent="Your ID: "+myId; status.textContent="Waiting for peer…";
+  const out=peer.connect(friendId); setupConnection(out);
+});
+peer.on("connection",setupConnection);
+
+function setupConnection(c){
+  conn=c;
+  conn.on("open",()=>{ status.textContent="Connected ✅"; input.disabled=false; sendBtn.disabled=false; });
+  conn.on("data",d=>{
+    if(d.type==="typing"){ typingDiv.textContent="Friend typing…"; clearTimeout(typingTimeout); typingTimeout=setTimeout(()=>typingDiv.textContent="",2000);}
+    if(d.type==="chat"){ d.sender="friend"; messages.push(d); renderMessage(d);}
+    if(d.type==="newGroup"){ if(d.group.name&&!currentGroup){ currentGroup=d.group.name; groupMembers=d.group.members; alert(`Added to group: ${currentGroup}`); } }
+    if(d.type==="game"){ handleGuessGame(d); }
+  });
+  conn.on("close",()=>{ status.textContent="Disconnected ❌"; input.disabled=true; sendBtn.disabled=true; });
+}
+peer.on("error",err=>{ status.textContent="Error: "+err; });
+
+// ---------- Messaging ----------
+function uid(){return Math.random().toString(36).slice(2);}
+function renderMessage(m){
+  const div=document.createElement("div"); div.className=`message ${m.sender}`;
+  if(m.replyTo){
+    const r=messages.find(x=>x.id===m.replyTo);
+    if(r){ const p=document.createElement("div"); p.style.fontSize="11px"; p.style.opacity=".7"; p.textContent="↪ "+r.text.slice(0,30); div.appendChild(p); }
+  }
+  const body=document.createElement("div"); div.appendChild(body);
+  if(m.sender==="friend"){
+    const btn=document.createElement("button"); btn.className="showBtn"; btn.textContent="Show Message";
+    btn.onclick=()=>{
+      body.textContent=m.text;
+      setTimeout(()=>{ body.textContent=""; btn.style.display="inline-block"; },3000);
+      btn.style.display="none";
+    };
+    div.appendChild(btn);
+  } else { body.textContent=m.text; }
+
+  // Meta
+  const meta=document.createElement("div"); meta.className="meta";
+  const receipt=document.createElement("span");
+  receipt.textContent=m.sender==="user"? (m.read?"👁 Read":"✔ Sent"):"📩 Received"; meta.appendChild(receipt);
+
+  // Reactions
+  const reacts=document.createElement("div"); reacts.className="reactions";
+  ["❤️","😂","🔥"].forEach(e=>{
+    const s=document.createElement("span"); s.textContent=e;
+    s.onclick=()=>{
+      if(!m.reactions) m.reactions={};
+      if(!m.reactions[e]) m.reactions[e]=new Set();
+      if(m.reactions[e].has(myId)) m.reactions[e].delete(myId);
+      else m.reactions[e].add(myId);
+      chat.innerHTML=""; messages.forEach(renderMessage);
+    };
+    reacts.appendChild(s);
+  });
+  meta.appendChild(reacts);
+  div.appendChild(meta);
+
+  // Reply button
+  const reply=document.createElement("button"); reply.className="replySide"; reply.textContent="↩";
+  reply.onclick=()=>{ replyTo=m.id; input.placeholder="Replying…"; };
+  div.appendChild(reply);
+
+  chat.appendChild(div); chat.scrollTop=chat.scrollHeight;
+}
+
+function send(){
+  const text=input.value.trim(); if(!text) return;
+  const m={id:uid(), text, sender:"user", replyTo, reactions:{}};
+  if(currentSection==="Groups" && currentGroup){
+    m.group=currentGroup; m.members=groupMembers;
+    conn.send({type:"newGroup", group:{name:currentGroup, members:groupMembers.concat([myId])}});
+  }
+  conn.send({type:"chat", ...m}); messages.push(m); renderMessage(m);
+  replyTo=null; input.placeholder="Type message…"; input.value="";
+}
+
+sendBtn.onclick=send;
+input.addEventListener("keydown",e=>{ if(e.key==="Enter"&&!e.shiftKey){ e.preventDefault(); send(); } });
+input.oninput=()=>{ if(conn) conn.send({type:"typing"}); };
+
+// ---------- New Chat / Group ----------
+newChatBtn.onclick=()=>{
+  if(currentSection==="DMs"){ 
+    const newFriend=prompt("Enter new friend's ID:"); 
+    if(!newFriend) return; 
+    if(conn) conn.close(); 
+    const out=peer.connect(newFriend); 
+    setupConnection(out); 
+    chat.innerHTML=""; messages=[]; status.textContent=`Connecting to ${newFriend}…`; 
+  } else if(currentSection==="Groups"){ 
+    const gName=prompt("Enter group name:"); 
+    if(!gName) return; 
+    currentGroup=gName; groupMembers=[];
+    for(let i=1;i<=5;i++){ 
+      const member=prompt(`Enter member ${i} ID (or leave empty to stop):`); 
+      if(!member) break; 
+      groupMembers.push(member); 
+    }
+    chat.innerHTML=""; messages=[]; status.textContent=`Group "${currentGroup}" created! Members: ${groupMembers.join(", ")}`;
+    groupMembers.forEach(memId=>conn.send({type:"newGroup", group:{name:currentGroup, members:groupMembers.concat([myId])}, to:memId}));
+  }
+};
+
+// ---------- d.party Game Center ----------
+const guessTile=document.createElement("button"); guessTile.textContent="🧠 Guess the Word"; guessTile.style.padding="10px"; guessTile.style.marginBottom="6px"; guessTile.style.borderRadius="6px"; guessTile.style.background="#27ae60"; guessTile.style.color="white"; guessTile.style.cursor="pointer";
+const guessGame=document.createElement("div"); guessGame.id="guessGame"; guessGame.style.display="none"; guessGame.style.flexDirection="column"; guessGame.style.marginTop="10px";
+const guessStatus=document.createElement("div"); guessStatus.id="guessStatus"; guessStatus.style.marginBottom="6px";
+const startGuessBtn=document.createElement("button"); startGuessBtn.textContent="Start Round"; startGuessBtn.style.padding="6px 12px"; startGuessBtn.style.borderRadius="6px"; startGuessBtn.style.border="none"; startGuessBtn.style.background="#27ae60"; startGuessBtn.style.color="white"; startGuessBtn.style.cursor="pointer"; startGuessBtn.style.marginTop="4px";
+guessGame.appendChild(guessStatus); guessGame.appendChild(startGuessBtn);
+partyContainer.appendChild(guessTile); partyContainer.appendChild(guessGame);
+
+let secretWord="", wordMasterId="";
+guessTile.onclick=()=>{ currentSection="d.party"; showSection("d.party"); guessGame.style.display="flex"; guessStatus.textContent="Guess the Word loaded."; };
+startGuessBtn.onclick=()=>{
+  if(!currentGroup){ alert("Select or create a group first!"); return; }
+  const players=[myId, friendId, ...groupMembers];
+  wordMasterId=players[Math.floor(Math.random()*players.length)];
+  conn.send({type:"game", game:"guess", action:"assignWordMaster", data:{playerId:wordMasterId, group:currentGroup}});
+  if(myId===wordMasterId){
+    secretWord=prompt("You are Word Master, enter secret word:");
+    conn.send({type:"game", game:"guess", action:"start", data:{length:secretWord.length, group:currentGroup}});
+    guessStatus.textContent="Round started. Waiting for guesses…";
+  } else { guessStatus.textContent="Waiting for Word Master to choose..."; }
+};
+function handleGuessGame(d){
+  if(d.data.group!==currentGroup) return;
+  if(d.action==="assignWordMaster"){ wordMasterId=d.data.playerId; if(myId===wordMasterId){ secretWord=prompt("You are Word Master, enter secret word:"); conn.send({type:"game", game:"guess", action:"start", data:{length:secretWord.length, group:currentGroup}}); } else { guessStatus.textContent="Waiting for Word Master..."; } }
+  if(d.action==="start"){ guessStatus.textContent=`Guess the word! (${d.data.length} letters)`; }
+  if(d.action==="guess"){ if(myId!==wordMasterId) return; if(d.data.text.toLowerCase()===secretWord.toLowerCase()){ conn.send({type:"game", game:"guess", action:"win", data:{winner:d.data.from, group:currentGroup}}); } }
+  if(d.action==="win"){ guessStatus.textContent=`🎉 ${d.data.winner} guessed the word!`; secretWord=""; }
+}
+</script>
+</body>
+</html>
